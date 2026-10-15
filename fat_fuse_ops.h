@@ -28,5 +28,6 @@ int fat_fuse_write(const char *path, const char *buf, size_t size, off_t offset,
 int fat_fuse_rename(const char *oldpath, const char *newpath);
 int fat_fuse_ioctl(const char *path, int cmd, void *arg,
                    struct fuse_file_info *fi, unsigned int flags, void *data);
+void fat_fuse_create_log_system(fat_tree tree, fat_table table);
 
 #endif /* _FAT_FS_OPS_H */

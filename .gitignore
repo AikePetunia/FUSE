@@ -4,3 +4,5 @@
 *.sym
 *_
 *.pdf
+*.img
+native_mnt

@@ -178,8 +178,8 @@ Operaciones principales:
 - `fat_fuse_readdir()` - Listar contenido de directorios
 - `fat_fuse_read()` - Leer archivos
 - `fat_fuse_write()` - Escribir archivos
-- `fat_fuse_mkdir()` - Crear directorios
-- `fat_fuse_mknod()` - Crear archivos
+<- `fat_fuse_mkdir()` - Crear directorios
+- `fat_fuse_mknod()` - Crear archivos>
 - `fat_fuse_unlink()` - Eliminar archivos
 - `fat_fuse_rmdir()` - Eliminar directorios
 

@@ -92,6 +92,7 @@ fat_volume fat_fuse_init(fat_volume vol) {
     // Load the content of / to the tree
     fat_tree_node root_dir_node = fat_tree_node_search(vol->file_tree, "/");
     fat_fuse_load_directory_children(vol, root_dir_node);
+    fat_fuse_create_log_system(vol->file_tree, vol->table);
     fat_tree_print_preorder(vol->file_tree);
 
     return vol;
@@ -539,6 +540,71 @@ int fat_fuse_rename(const char *oldpath, const char *newpath) {
     vol->file_tree = fat_tree_insert(vol->file_tree, new_parent_node, file);
 
     return -errno;
+}
+
+/**
+ * Carga o crea el directorio .audit y el archivo events.bin, sobrevive entre montajes y desmontajes
+ */
+
+/**
+- Carga o crea el directorio .audit y el archivo events.bin, sobrevive entre montajes y desmontajes
+ */
+void fat_fuse_create_log_system(fat_tree tree, fat_table table) {
+    fat_volume vol = get_fat_volume();
+    
+    // directorio raíz (/)
+    fat_tree_node root_node = fat_tree_node_search(tree, "/");
+    if (root_node == NULL) {
+        fat_error("Error! Root (`/`) directory not in tree.\n");
+        exit(1);
+    }
+    fat_file root_dir = fat_tree_get_file(root_node);
+
+    // directorio /.audit
+    fat_tree_node audit_node = fat_tree_node_search(tree, "/.audit");
+    fat_file audit_dir = NULL;
+
+    if (audit_node == NULL) {
+        // no existe /.audit
+        audit_dir = fat_file_init(table, true, strdup("/.audit"));
+        if (audit_dir == NULL) {
+            fat_error("Error! Failed to init /.audit directory.\n");
+            exit(1);
+        }
+        vol->file_tree = fat_tree_insert(tree, root_node, audit_dir);
+        
+        audit_dir->pos_in_parent = root_dir->dir.nentries;
+        fat_file_add_child_direntry(root_dir, audit_dir->dentry, audit_dir->pos_in_parent);
+        
+        audit_node = fat_tree_node_search(tree, "/.audit");
+    } else {
+        // si existe, por persistencia se recupera del tree
+        audit_dir = fat_tree_get_file(audit_node);
+        DEBUG("/.audit already exists, loaded from disk.");
+    }
+
+    // archivo event.bin (/.audit/events.bin)
+    fat_tree_node events_node = fat_tree_node_search(tree, "/.audit/events.bin");
+    fat_file events_file = NULL;
+
+    if (events_node == NULL) {
+        // no existe /events.bin (es un archivo.)
+        events_file = fat_file_init(table, false, strdup("/.audit/events.bin"));
+        if (events_file == NULL) {
+            fat_error("Error! Failed to init /.audit/events.bin file.\n");
+            exit(1);
+        }
+        vol->file_tree = fat_tree_insert(tree, audit_node, events_file);
+        
+        events_file->pos_in_parent = audit_dir->dir.nentries;
+        fat_file_add_child_direntry(audit_dir, events_file->dentry, events_file->pos_in_parent);
+        
+        DEBUG("Created events bin /.audit/events.bin file.");
+    } else {
+        // si existe, por persistencia se recupera del tree
+        events_file = fat_tree_get_file(events_node);
+        DEBUG("/.audit/events.bin already exists, loaded from disk.");
+    }
 }
 
 /* TODO: Implement ioctl handler for file restoration
