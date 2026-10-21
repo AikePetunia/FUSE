@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include "audit.h"
 
 /* Loads directory children from the volume into in-memory tree.
  * Calls function fat_file_read_children which returns
@@ -639,4 +640,36 @@ int fat_fuse_ioctl(const char *path, int cmd, void *arg,
 
     // TODO: Implement ioctl handling here
     return -ENOSYS;  // Not implemented
+}
+
+void audit_log_write(audit_event_t *evento) {
+    // 1. Obtener el volumen montado actualmente
+    fat_volume vol = get_fat_volume();
+
+    // 2. Buscar el archivo events.bin y su directorio padre en el árbol
+    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
+    fat_file parent_file = fat_tree_search(vol->file_tree, "/.audit");
+
+    // Verificación de seguridad por si alguien borró la carpeta
+    if (log_file == NULL || parent_file == NULL) {
+        DEBUG("Error: No se encontró events.bin o la carpeta /.audit");
+        return;
+    }
+
+    // 3. Calcular el offset para hacer un "append" (adjuntar al final)
+    // El offset es literalmente el tamaño actual del archivo. Si pesa 1024 bytes, 
+    // queremos empezar a escribir a partir del byte 1024.
+    off_t offset = log_file->dentry->file_size;
+
+    ssize_t bytes_escritos = fat_file_pwrite(
+        log_file, 
+        evento,
+        sizeof(audit_event_t),
+        offset, 
+        parent_file
+    );
+
+    if (bytes_escritos != sizeof(audit_event_t)) {
+        DEBUG("Error: No se pudo escribir el evento completo. Se escribieron %zd bytes", bytes_escritos);
+    }
 }

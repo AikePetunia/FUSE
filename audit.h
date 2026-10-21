@@ -10,7 +10,7 @@ typedef enum {
     OP_RMDIR = 3,
 } operation_type_t;
 
-typedef union __attribute__(packed) {
+typedef union __attribute__((packed)) {
     struct __attribute__((packed)) {
         uint64_t event_id;       // ID secuencial
         uint64_t timestamp;      // Unix timestamp
