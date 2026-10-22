@@ -21,6 +21,11 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include "audit.h"
+#include <time.h>
+
+static uint32_t current_event_id = 0;
+
+static void audit_log_write(audit_event_t *evento);
 
 /* Loads directory children from the volume into in-memory tree.
  * Calls function fat_file_read_children which returns
@@ -94,6 +99,10 @@ fat_volume fat_fuse_init(fat_volume vol) {
     fat_tree_node root_dir_node = fat_tree_node_search(vol->file_tree, "/");
     fat_fuse_load_directory_children(vol, root_dir_node);
     fat_fuse_create_log_system(vol);
+    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
+    if (log_file != NULL && log_file->dentry != NULL) {
+        current_event_id = log_file->dentry->file_size / sizeof(audit_event_t);
+    }
     fat_tree_print_preorder(vol->file_tree);
 
     return vol;
@@ -282,6 +291,43 @@ int fat_fuse_write(const char *path, const char *buf, size_t size, off_t offset,
         return -EOVERFLOW;
 
     int result = fat_file_pwrite(file, buf, size, offset, parent);
+
+    if (result < 0) {
+        return result;
+    }
+
+    audit_event_t evento = {0};
+
+    // Llenamos los datos generales
+    evento.data.event_id = current_event_id++;
+    evento.data.timestamp = time(NULL);
+    evento.data.operation_type = OP_WRITE;
+    
+    // Obtenemos el nombre de usuario
+    char *user = getlogin();
+    if (user != NULL) {
+        strncpy(evento.data.username, user, sizeof(evento.data.username) - 1);
+    } else {
+        strcpy(evento.data.username, "unknown");
+    }
+
+    // Ruta, offset y tamaño
+    strncpy(evento.data.filepath, path, sizeof(evento.data.filepath) - 1);
+    evento.data.write_info.offset = offset;
+    evento.data.write_info.size = size;
+
+    uint32_t current_cluster = file->start_cluster;
+    int idx = 0;
+
+    while (current_cluster != 0 && current_cluster < 0x0FFFFFF8 && idx < MAX_WRITE_CLUSTERS) {
+        evento.data.write_info.clusters[idx] = current_cluster;
+        
+        // Obtenemos el siguiente cluster de la tabla
+        current_cluster = fat_table_read_cluster_value(file->table, current_cluster);
+        idx++;
+    }
+
+    audit_log_write(&evento);
 
     return result;
 }

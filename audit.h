@@ -10,6 +10,8 @@ typedef enum {
     OP_RMDIR = 3,
 } operation_type_t;
 
+#define MAX_WRITE_CLUSTERS 32
+
 typedef union __attribute__((packed)) {
     struct __attribute__((packed)) {
         uint64_t event_id;       // ID secuencial
@@ -23,6 +25,7 @@ typedef union __attribute__((packed)) {
         struct {
             uint64_t offset;         // Para write: offset
             uint64_t size;           // Para write: tamaño
+            uint32_t clusters[MAX_WRITE_CLUSTERS];
         } write_info;
 
         // Datos para UNLINK y RMDIR (Suponiendo que hagamos el punto estrella como prometí)

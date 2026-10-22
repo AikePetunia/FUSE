@@ -28,75 +28,62 @@ static const char* operation_name(uint32_t op) {
         case OP_UNLINK: return "UNLINK";
         case OP_MKDIR:  return "MKDIR";
         case OP_RMDIR:  return "RMDIR";
-        case OP_MKNOD:  return "MKNOD";
         default:        return "UNKNOWN";
     }
 }
 
 /* Print table header */
 static void print_header(void) {
-    printf("┌────────┬─────────────────────┬─────────┬──────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐\n");
-    printf("│ %-6s │ %-19s │ %-7s │ %-8s │ %-256s │\n", "ID", "Timestamp", "Op", "User", "Path");
-    printf("├────────┼─────────────────────┼─────────┼──────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤\n");
+    printf("┌────────┬─────────────────────┬─────────┬──────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────┐\n");
+    printf("│ %-6s │ %-19s │ %-7s │ %-8s │ %-100s │\n", "ID", "Timestamp", "Op", "User", "Path");
+    printf("├────────┼─────────────────────┼─────────┼──────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────┤\n");
 }
 
 /* Print table footer */
 static void print_footer(void) {
-    printf("└────────┴─────────────────────┴─────────┴──────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘\n");
+    printf("└────────┴─────────────────────┴─────────┴──────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────┘\n");
 }
 
 /* Print basic event info */
 static void print_event_row(audit_event_t* event) {
     char timestamp_str[32];
-    format_timestamp(event->timestamp, timestamp_str, sizeof(timestamp_str));
+    format_timestamp(event->data.timestamp, timestamp_str, sizeof(timestamp_str));
 
-    printf("│ %-6lu │ %-19s │ %-7s │ %-8s │ %-256s │\n",
-           (unsigned long)event->event_id,
+    printf("│ %-6lu │ %-19s │ %-7s │ %-8s │ %-100s │\n",
+           (unsigned long)event->data.event_id,
            timestamp_str,
-           operation_name(event->operation_type),
-           event->username,
-           event->filepath);
+           operation_name(event->data.operation_type),
+           event->data.username,
+           event->data.filepath);
 }
 
 /* Print detailed operation data */
 static void print_operation_details(audit_event_t* event) {
     printf("│ Details: ");
 
-    switch (event->operation_type) {
+    switch (event->data.operation_type) {
         case OP_WRITE:
             printf("offset=%lu, size=%lu, clusters=[",
-                   (unsigned long)event->data.write_data.offset,
-                   (unsigned long)event->data.write_data.size);
-            for (uint32_t i = 0; i < event->data.write_data.num_clusters && i < MAX_WRITE_CLUSTERS; i++) {
+                   (unsigned long)event->data.write_info.offset,
+                   (unsigned long)event->data.write_info.size);
+            for (uint32_t i = 0; i < MAX_WRITE_CLUSTERS; i++) {
+                if (event->data.write_info.clusters[i] == 0) break;
                 if (i > 0) printf(",");
-                printf("%u", event->data.write_data.clusters_used[i]);
+                printf("%u", event->data.write_info.clusters[i]);
             }
             printf("]");
             break;
 
-        case OP_UNLINK: {
-            printf("file_size=%u, clusters=[", event->data.unlink_data.file_size);
-            uint32_t count = 0;
-            for (uint32_t i = 0; i < MAX_UNLINK_CLUSTERS; i++) {
-                if (event->data.unlink_data.cluster_chain[i] == 0) break;
-                if (count > 0) printf(",");
-                printf("%u", event->data.unlink_data.cluster_chain[i]);
-                count++;
-            }
-            printf("]");
-            if (count >= MAX_UNLINK_CLUSTERS) {
-                printf(" (truncated, file may not be recoverable)");
-            }
+        case OP_UNLINK:
+        case OP_RMDIR:
+            printf("file_size=%u, first_cluster=%u, parent_cluster=%u", 
+                   event->data.unlink_info.file_size,
+                   event->data.unlink_info.first_cluster,
+                   event->data.unlink_info.parent_dir_cluster);
             break;
-        }
 
         case OP_MKDIR:
-        case OP_RMDIR:
-            printf("cluster=%u", event->data.dir_data.dir_cluster);
-            break;
-
-        case OP_MKNOD:
-            printf("start_cluster=%u", event->data.mknod_data.start_cluster);
+            printf("(no extra details in struct currently)");
             break;
 
         default:
@@ -123,6 +110,9 @@ static int read_events(const char* filepath, int verbose) {
     print_header();
 
     while ((bytes_read = read(fd, &event, sizeof(audit_event_t))) == sizeof(audit_event_t)) {
+        // Ignorar bloques vacíos si hay padding o archivos pre-alocados
+        if (event.data.timestamp == 0 && event.data.operation_type == 0 && event.data.event_id == 0) continue;
+
         print_event_row(&event);
         if (verbose) {
             print_operation_details(&event);
