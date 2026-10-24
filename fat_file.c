@@ -564,23 +564,29 @@ ssize_t fat_file_pwrite(fat_file file, const void *buf, size_t size,
         errno = EOVERFLOW;
         return 0;
     }
+
     DEBUG("Writing %zu bytes to '%s' at offset %lld (current_size=%u)",
           size, file->filepath, (long long)offset, file->dentry->file_size);
     // Move cluster to first cluster to write
+
     if (offset != 0) {
         starting_point = offset - 1;
     }
+    
     cluster = fat_table_seek_cluster(
         file->table, file->start_cluster,
         starting_point); // originally offset - (offset != 0)
+
     if (offset % fat_table_bytes_per_cluster(file->table) == 0 &&
         cluster != 0 && offset != 0) {
         cluster = next_or_new_cluster(file, cluster);
     }
+
     if (cluster == 0) {
         errno = EIO;
         return 0;
     }
+    
     while (bytes_remaining > 0) { // There are still bytes to write
         DEBUG("Writing to cluster %u (%zu bytes remaining)", cluster, bytes_remaining);
         bytes_to_write_cluster = fat_table_get_cluster_remaining_bytes(

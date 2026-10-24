@@ -11,7 +11,7 @@ Parte 1:
 > El código relacionado con el logging decidimos ponerlo dentro de `fat_fuse_ops.c` por una cuestión simple: si las operaciones de FUSE ya se encuentran ahí ¿por que acomplejar la lectura de archivos?. Pusimos la llamada a la funcion  `fat_fuse_ops.c` después de la linea 94  por qué los hijos de / tienen que estar cargados para saber si .audit existe.
 
 
-Por diseño, se decidio que `fat_fuse_create_log_system()` sea void por algo simple: se pide implementar un sistema de archivos forense, si falla el binario que nos da ayuda a seguir las cosas, el programa se aborta y no debe por qué seguir andando sin la feature principal, o sea el ser forense.
+Por diseño, se decidio que `audit_init()` sea void por algo simple: se pide implementar un sistema de archivos forense, si falla el binario que nos da ayuda a seguir las cosas, el programa se aborta y no debe por qué seguir andando sin la feature principal, o sea el ser forense.
 Además, si falla -> exit(1) siendo seguro, no hay un punto de montaje que desmontar por que se hace en fat_fuse_init
 
 - ¿Qué funciones van a necesitar?

@@ -2,6 +2,7 @@
 #define AUDIT_H
 
 #include <stdint.h>
+#include "assert.h"
 
 typedef enum {
     OP_WRITE = 0,
@@ -20,24 +21,29 @@ typedef union __attribute__((packed)) {
         char username[64];       // Usuario que realizó la operación
         char filepath[256];      // Path del archivo
 
-        // Información específica de la operación
-        // Datos para WRITE
-        struct {
+        // Información específica de la operación. solo se puede hacer 1 operacion a la vez.
+        // Se escribe **o** se borra
+        union  {
+         struct  {
             uint64_t offset;         // Para write: offset
             uint64_t size;           // Para write: tamaño
             uint32_t clusters[MAX_WRITE_CLUSTERS];
-        } write_info;
+         } write_info;
 
-        // Datos para UNLINK y RMDIR (Suponiendo que hagamos el punto estrella como prometí)
-        struct {
+         struct {
             uint32_t first_cluster;         // Para write: offset
             uint32_t file_size;             // Tamaño original para restaurar la dentry
             uint32_t parent_dir_cluster;   // Cluster del directorio donde vivía el archivo
-        } unlink_info;
+            uint32_t clusters[MAX_WRITE_CLUSTERS];
+         } unlink_info;
+        };
+
     } data;
 
     // Padding para completar tamaño fijo
     uint8_t _padding[512];
 } audit_event_t;
+
+static_assert(sizeof(audit_event_t) == 512, "audit_event_t debe medir 512 bytes.");
 
 #endif /* AUDIT_H */

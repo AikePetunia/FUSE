@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include "audit.h"
 #include <time.h>
+#include <pwd.h>
 
 static uint32_t current_event_id = 0;
 
@@ -98,7 +99,7 @@ fat_volume fat_fuse_init(fat_volume vol) {
     // Load the content of / to the tree
     fat_tree_node root_dir_node = fat_tree_node_search(vol->file_tree, "/");
     fat_fuse_load_directory_children(vol, root_dir_node);
-    fat_fuse_create_log_system(vol);
+    audit_init(vol);
     fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
     if (log_file != NULL && log_file->dentry != NULL) {
         current_event_id = log_file->dentry->file_size / sizeof(audit_event_t);
@@ -292,9 +293,9 @@ int fat_fuse_write(const char *path, const char *buf, size_t size, off_t offset,
 
     int result = fat_file_pwrite(file, buf, size, offset, parent);
 
-    if (result < 0) {
-        return result;
-    }
+     if (result == 0) { // las "syscalls" de fuse dan 0 si fallan, pueden dar < 0 si pero me queda ver informe.md
+         return result;
+     }
 
     audit_event_t evento = {0};
 
@@ -304,13 +305,10 @@ int fat_fuse_write(const char *path, const char *buf, size_t size, off_t offset,
     evento.data.operation_type = OP_WRITE;
     
     // Obtenemos el nombre de usuario
-    char *user = getlogin();
-    if (user != NULL) {
-        strncpy(evento.data.username, user, sizeof(evento.data.username) - 1);
-    } else {
-        strcpy(evento.data.username, "unknown");
-    }
-
+    // getLogin() es quien ejecuto el fuse, el ->uid() es el autor de la operacion. 
+    // (sigue siendo lo mismo, pero el autor es el que opera, no el q ejecuta.)
+    // ponelo en la desicion de diseño de ultima si dejamos getLogin()
+    audit_set_username(&evento);
     // Ruta, offset y tamaño
     strncpy(evento.data.filepath, path, sizeof(evento.data.filepath) - 1);
     evento.data.write_info.offset = offset;
@@ -450,9 +448,10 @@ int fat_fuse_truncate(const char *path, off_t offset) {
     return -errno;
 }
 
-/* Removes a file. */
+/* Removes a file, and it logs. */
 int fat_fuse_unlink(const char *path) {
     errno = 0;
+    audit_event_t event = {0};
     fat_volume vol = get_fat_volume();
     fat_file file = NULL, parent = NULL;
     // Search file in tree to get parent.
@@ -461,17 +460,47 @@ int fat_fuse_unlink(const char *path) {
         errno = ENOENT;
         return -errno;
     }
+
     file = fat_tree_get_file(file_node);
     if (fat_file_is_directory(file))
         return -EISDIR;
     parent = fat_tree_get_parent(file_node);
+
+
+     event.data.event_id = current_event_id++;
+    event.data.timestamp = time(NULL);
+    event.data.operation_type = OP_UNLINK;
+    strncpy(event.data.filepath, path, sizeof(event.data.filepath) - 1);
+    
+    audit_set_username(&event);
+    event.data.unlink_info.first_cluster = file->start_cluster;
+    event.data.unlink_info.file_size = file->dentry->file_size;
+    event.data.unlink_info.parent_dir_cluster = parent->start_cluster;
+    audit_log_write(&event);
+
 
     // Set clusters free and remove entry from dir
     fat_file_unlink(file, parent);
 
     // Remove file from tree. This destroys the file struct
     vol->file_tree = fat_tree_delete(vol->file_tree, path);
+
     return -errno;
+}
+
+void audit_set_username(audit_event_t *event) {
+    uid_t user = fuse_get_context()->uid;
+    struct passwd *pw = getpwuid(user); // "Retrieve the user database entry for the given user ID."
+
+    if (pw != NULL){
+       // old: strncpy(evento.data.username, user, sizeof(evento.data.username) - 1);
+       strncpy(event->data.username, pw->pw_name, sizeof(event->data.username) - 1);
+        event->data.username[sizeof(event->data.username) - 1] = '\0';
+    } else {
+       // old: strcpy(evento.data.username, "unknown");
+       // Si no encuentra el usuario, se puede guardar el UID numérico como respaldo
+        snprintf(event->data.username, sizeof(event->data.username), "%u", (unsigned int)user);
+    }
 }
 
 /* Removes a directory. */
@@ -589,7 +618,7 @@ int fat_fuse_rename(const char *oldpath, const char *newpath) {
     return -errno;
 }
 // Carga o crea el directorio .audit y el archivo events.bin, sobrevive entre montajes y desmontajes
-void fat_fuse_create_log_system(fat_volume vol) {
+void audit_init(fat_volume vol) {
     fat_tree tree = vol->file_tree;
     fat_table table = vol->table;
     
