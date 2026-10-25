@@ -29,7 +29,8 @@ int fat_fuse_write(const char *path, const char *buf, size_t size, off_t offset,
 int fat_fuse_rename(const char *oldpath, const char *newpath);
 int fat_fuse_ioctl(const char *path, int cmd, void *arg,
                    struct fuse_file_info *fi, unsigned int flags, void *data);
-void audit_set_username(audit_event_t *event);
+audit_event_t audit_make_delete_event(int operationType, const char *path, const fat_file file, const fat_file parent);
+void audit_set_username(audit_event_t *evento);
 void audit_init(fat_volume vol);
 fat_tree_node create_audit_dir(fat_table table, fat_tree tree, fat_tree_node root_node,  fat_file root_dir);
 void create_events_bin(fat_table table, fat_tree_node audit_node, fat_tree tree, fat_file audit_dir);

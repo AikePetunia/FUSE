@@ -349,7 +349,6 @@ int fat_fuse_mkdir(const char *path, mode_t mode) {
     fat_volume vol = NULL;
     fat_file parent = NULL, new_file = NULL;
     fat_tree_node parent_node = NULL;
-
     // The system has already checked the path does not exist. We get the parent
     vol = get_fat_volume();
     parent_node = fat_tree_node_search(vol->file_tree, dirname(strdup(path)));
@@ -369,6 +368,17 @@ int fat_fuse_mkdir(const char *path, mode_t mode) {
     if (errno != 0) {
         return -errno;
     }
+    audit_event_t evento = {0};
+
+    evento.data.event_id = current_event_id++;
+    evento.data.timestamp = time(NULL);
+    evento.data.operation_type = OP_MKDIR;
+    evento.data.unlink_info.clusters[0] = new_file->start_cluster;
+    evento.data.unlink_info.parent_dir_cluster = parent->start_cluster;
+    strncpy(evento.data.filepath, path, sizeof(evento.data.filepath) - 1);
+    audit_set_username(&evento);
+    audit_log_write(&evento);
+
     // insert to directory tree representation
     vol->file_tree = fat_tree_insert(vol->file_tree, parent_node, new_file);
     // write file in parent's entry (disk)
@@ -451,7 +461,6 @@ int fat_fuse_truncate(const char *path, off_t offset) {
 /* Removes a file, and it logs. */
 int fat_fuse_unlink(const char *path) {
     errno = 0;
-    audit_event_t event = {0};
     fat_volume vol = get_fat_volume();
     fat_file file = NULL, parent = NULL;
     // Search file in tree to get parent.
@@ -466,18 +475,8 @@ int fat_fuse_unlink(const char *path) {
         return -EISDIR;
     parent = fat_tree_get_parent(file_node);
 
-
-     event.data.event_id = current_event_id++;
-    event.data.timestamp = time(NULL);
-    event.data.operation_type = OP_UNLINK;
-    strncpy(event.data.filepath, path, sizeof(event.data.filepath) - 1);
-    
-    audit_set_username(&event);
-    event.data.unlink_info.first_cluster = file->start_cluster;
-    event.data.unlink_info.file_size = file->dentry->file_size;
-    event.data.unlink_info.parent_dir_cluster = parent->start_cluster;
-    audit_log_write(&event);
-
+    audit_event_t evento = audit_make_delete_event(OP_UNLINK, path, file, parent);
+    audit_log_write(&evento);
 
     // Set clusters free and remove entry from dir
     fat_file_unlink(file, parent);
@@ -488,20 +487,44 @@ int fat_fuse_unlink(const char *path) {
     return -errno;
 }
 
-void audit_set_username(audit_event_t *event) {
+
+audit_event_t audit_make_delete_event(int operationType, const char *path, const fat_file file, const fat_file parent) {
+    audit_event_t evento = {0};
+    evento.data.event_id = current_event_id++;
+    evento.data.timestamp = time(NULL);
+    evento.data.operation_type = operationType;
+    strncpy(evento.data.filepath, path, sizeof(evento.data.filepath) - 1);
+    audit_set_username(&evento);
+
+    uint32_t current_cluster = file->start_cluster;
+    int idx = 0;
+    while (current_cluster != 0 && current_cluster < 0x0FFFFFF8 && idx < MAX_WRITE_CLUSTERS) {
+        evento.data.unlink_info.clusters[idx] = current_cluster;
+        
+        current_cluster = fat_table_read_cluster_value(file->table, current_cluster);
+        idx++;
+    }
+
+    evento.data.unlink_info.file_size = file->dentry->file_size;
+    evento.data.unlink_info.parent_dir_cluster = parent->start_cluster;
+    return evento;
+}
+
+void audit_set_username(audit_event_t *evento) {
     uid_t user = fuse_get_context()->uid;
     struct passwd *pw = getpwuid(user); // "Retrieve the user database entry for the given user ID."
 
     if (pw != NULL){
        // old: strncpy(evento.data.username, user, sizeof(evento.data.username) - 1);
-       strncpy(event->data.username, pw->pw_name, sizeof(event->data.username) - 1);
-        event->data.username[sizeof(event->data.username) - 1] = '\0';
+       strncpy(evento->data.username, pw->pw_name, sizeof(evento->data.username) - 1);
+        evento->data.username[sizeof(evento->data.username) - 1] = '\0';
     } else {
        // old: strcpy(evento.data.username, "unknown");
        // Si no encuentra el usuario, se puede guardar el UID numérico como respaldo
-        snprintf(event->data.username, sizeof(event->data.username), "%u", (unsigned int)user);
+        snprintf(evento->data.username, sizeof(evento->data.username), "%u", (unsigned int)user);
     }
 }
+
 
 /* Removes a directory. */
 int fat_fuse_rmdir(const char *path) {
@@ -518,6 +541,9 @@ int fat_fuse_rmdir(const char *path) {
     if (!fat_file_is_directory(file))
         return -ENOTDIR;
     parent = fat_tree_get_parent(file_node);
+
+    audit_event_t evento = audit_make_delete_event(OP_RMDIR, path, file, parent);
+    audit_log_write(&evento);
 
     // Set clusters free and remove entry from dir
     fat_file_unlink(file, parent);

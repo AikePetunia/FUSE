@@ -44,8 +44,15 @@ Arreglo: create_audit_dir devuelve el nodo, y el llamador lo asigna (audit_node 
 
 temporal, ignore:
 ```bs 
-cp resources/fatfs.img disk.img  #imagen nueva
-./fat-fuse -f disk.img mnt # montar
-ls -la mtn/.audit # terminal 2
+cp resources/fatfs.img disk.img            # imagen limpia (o usá la que ya tenés)
+./fat-fuse -f disk.img mnt                 # terminal 1: montar → audit_init crea .audit/events.bin
+
+# terminal 2:
+echo hola > mnt/a.txt                      # genera eventos WRITE
+rm mnt/a.txt                               # genera un UNLINK
+mkdir mnt/dir                              # MKDIR
+rmdir mnt/dir                              # RMDIR
+
+./tools/audit_reader -v mnt/.audit/events.bin     # leerlo mientras está montado
 
 ```

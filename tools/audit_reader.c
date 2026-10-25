@@ -76,14 +76,23 @@ static void print_operation_details(audit_event_t* event) {
 
         case OP_UNLINK:
         case OP_RMDIR:
-            printf("file_size=%u, first_cluster=%u, parent_cluster=%u", 
+            printf("file_size=%u,  parent_cluster=%u", 
                    event->data.unlink_info.file_size,
-                   event->data.unlink_info.first_cluster,
                    event->data.unlink_info.parent_dir_cluster);
+            printf("Clusters=[");
+            for (uint32_t i = 0; i < MAX_WRITE_CLUSTERS; i++)
+            {
+                if (event->data.unlink_info.clusters[i] == 0) break;
+                if (i > 0) printf(",");
+                printf("%u", event->data.unlink_info.clusters[i]);
+            }
+            printf("]");
             break;
 
         case OP_MKDIR:
-            printf("(no extra details in struct currently)");
+            // printf("(no extra details in struct currently)");
+            printf("parent dir cluster=%u \n ", event->data.unlink_info.parent_dir_cluster);
+            printf("clusters=%u", event->data.unlink_info.clusters[0]);
             break;
 
         default:
