@@ -732,15 +732,21 @@ void create_events_bin(fat_table table,  fat_tree_node audit_node, fat_tree tree
  */
 int fat_fuse_ioctl(const char *path, int cmd, void *arg,
                    struct fuse_file_info *fi, unsigned int flags, void *data) {
+    
     (void)path;
-    (void)cmd;
     (void)arg;
     (void)fi;
     (void)flags;
-    (void)data;
 
-    // TODO: Implement ioctl handling here
-    return -ENOSYS;  // Not implemented
+    if (cmd == FAT_IOCTL_RESTORE) {
+        char *target_path = (char *)data;
+        DEBUG("ioctl: Peticion para restaurar recibida. Path: %s", target_path);
+        
+        // TODO: Lógica de recuperación (Parte 5)
+        return 0; // Retorna 0 indicando éxito
+    }
+    
+    return -ENOTTY;
 }
 
 void audit_log_write(audit_event_t *evento) {

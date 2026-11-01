@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 #include "assert.h"
+#include <sys/ioctl.h>
+
+#define FAT_IOCTL_RESTORE _IOW('f', 1, char[256])
 
 typedef enum {
     OP_WRITE = 0,

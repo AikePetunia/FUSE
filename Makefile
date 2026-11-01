@@ -13,15 +13,24 @@ export LDFLAGS
 
 
 HEADERS := $(wildcard *.h)
-SOURCES := $(wildcard *.c)
+# Excluimos restore.c y audit_reader.c de los objetos de FUSE
+SOURCES := $(filter-out restore.c audit_reader.c, $(wildcard *.c))
 OBJECTS=$(SOURCES:.c=.o)
 TARGET := fat-fuse
 
-all: $(TARGET)
+# Agregamos los nuevos ejecutables a la regla principal
+all: $(TARGET) restore audit_reader
 
 $(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
+# Regla independiente para compilar restore
+restore: restore.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+# Regla independiente para compilar audit_reader
+audit_reader: tools/audit_reader.c
+	$(CC) $(CFLAGS) -o $@ $<
 
 test-ht: hierarchy_tree.o
 	make -C tests test_ht
