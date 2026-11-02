@@ -2,7 +2,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#include "audit.h" // Aquí debe estar definido FAT_IOCTL_RESTORE como _IOW('f', 1, char[256])
+#include "audit.h" // Definido FAT_IOCTL_RESTORE como _IOW('f', 1, char[256])
 
 int main(int argc, char *argv[]) {
     // Abrimos el punto de montaje (ej: /mnt/fuse)

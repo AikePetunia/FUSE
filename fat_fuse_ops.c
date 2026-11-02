@@ -714,21 +714,12 @@ void create_events_bin(fat_table table,  fat_tree_node audit_node, fat_tree tree
     DEBUG("Created events bin /.audit/events.bin file.");
 }
 
-/* TODO: Implement ioctl handler for file restoration
- *
- * THIS IS ONLY A POSSIBLE IMPLEMENTATION USING IOCTL
- *
- * This function should handle custom ioctl commands for operations like
- * restoring deleted files.
- *
- * Example implementation:
- *   - Define a custom ioctl command (e.g., #define FAT_IOCTL_RESTORE 0xF001)
- *   - Extract the file path from the data parameter
- *   - Call your audit_restore_file() function
- *   - Return appropriate error codes
- *
- * Note: ioctl support may vary across FUSE implementations and platforms.
- * See CONSIGNA.md for alternative approaches.
+/* 
+ * ioctl() es una syscall que permite las aplicaciones del espacio de usuario enviar device-specific commands hacia los drivers del kernel
+ * https://media.licdn.com/dms/image/v2/D4D22AQEe138ujbwcHA/feedshare-shrink_800/B4DZ_Imu_FKMAg-/0/1785777025283?e=2147483647&v=beta&t=MLIKDK1QrQME7S4Fq0C_M15mfDqtz5MaqdNfrZxGcE8
+ * 
+ * iotcl() es bastante poderoso, pues es un puente de comunicacion entre el espacio de usuario y el espacio de kernel, 
+ * permitienod a aplplicaciones controla el hardware a treves de los drivers de linux.
  */
 int fat_fuse_ioctl(const char *path, int cmd, void *arg,
                    struct fuse_file_info *fi, unsigned int flags, void *data) {
@@ -743,6 +734,15 @@ int fat_fuse_ioctl(const char *path, int cmd, void *arg,
         DEBUG("ioctl: Peticion para restaurar recibida. Path: %s", target_path);
         
         // TODO: Lógica de recuperación (Parte 5)
+        /* common macros
+        _IO(type, nr) // simple command. No ada
+
+        _IOR(type, nr, data_type) // Read data from the device
+
+        _IOW(type, nr, data_type) // write data to device
+
+        _IOWR(type, nr, data_type) // read & write data
+        */
         return 0; // Retorna 0 indicando éxito
     }
     
