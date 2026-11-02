@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Visualizador web.ᐟ ֹ ₊</title>
+  <link rel="icon" type="image/png" href="c.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>Auditoría forense</h1>
+        <p class="subtitle">FAT32-FUSE · <code>/.audit/events.bin</code></p>
+      </div>
+    </div>
+    <div class="status is-offline" id="status">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="status-text">Conectando…</span>
+      <span class="status-sep">·</span>
+      <span>Actualizado <time id="last-update">—</time></span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Resumen -->
+    <section class="stats" aria-label="Resumen de eventos">
+      <div class="stat">
+        <span class="stat-label">Eventos</span>
+        <span class="stat-value" id="stat-total">0</span>
+      </div>
+      <div class="stat op-write">
+        <span class="stat-label">Write</span>
+        <span class="stat-value" id="stat-write">0</span>
+      </div>
+      <div class="stat op-unlink">
+        <span class="stat-label">Unlink</span>
+        <span class="stat-value" id="stat-unlink">0</span>
+      </div>
+      <div class="stat op-mkdir">
+        <span class="stat-label">Mkdir</span>
+        <span class="stat-value" id="stat-mkdir">0</span>
+      </div>
+      <div class="stat op-rmdir">
+        <span class="stat-label">Rmdir</span>
+        <span class="stat-value" id="stat-rmdir">0</span>
+      </div>
+    </section>
+
+    <!-- Timeline -->
+    <section class="panel timeline-panel" aria-labelledby="timeline-title">
+      <div class="panel-head">
+        <h2 id="timeline-title">Timeline</h2>
+        <div class="filters" role="group" aria-label="Filtrar por operación" id="filters">
+          <button class="chip is-active" data-op="all" aria-pressed="true">Todas</button>
+          <button class="chip op-write" data-op="WRITE" aria-pressed="false">Write</button>
+          <button class="chip op-unlink" data-op="UNLINK" aria-pressed="false">Unlink</button>
+          <button class="chip op-mkdir" data-op="MKDIR" aria-pressed="false">Mkdir</button>
+          <button class="chip op-rmdir" data-op="RMDIR" aria-pressed="false">Rmdir</button>
+        </div>
+      </div>
+
+      <div class="search">
+        <input type="search" id="search" placeholder="Buscar por path…" aria-label="Buscar por path">
+      </div>
+
+      <ol class="timeline" id="timeline"></ol>
+      <p class="empty" id="timeline-empty" hidden>No hay eventos para este filtro.</p>
+    </section>
+
+    <!-- Archivos borrados -->
+    <aside class="panel deleted-panel" aria-labelledby="deleted-title">
+      <div class="panel-head">
+        <h2 id="deleted-title">Archivos borrados</h2>
+      </div>
+
+      <ul class="deleted-list" id="deleted-list"></ul>
+      <p class="empty" id="deleted-empty" hidden>No hay archivos borrados en el log.</p>
+
+      <div class="result" id="restore-result" role="status" hidden>
+        <strong id="restore-title"></strong>
+        <span id="restore-message"></span>
+      </div>
+    </aside>
+
+    <!-- Terminal de fat-fuse -->
+    <section class="panel log-panel" aria-labelledby="log-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="log-title">Terminal de fat-fuse</h2>
+          <p class="log-source">Fuente: <span id="log-source">—</span></p>
+        </div>
+        <div class="log-tools">
+          <input type="search" id="log-filter" placeholder="Filtrar log…" aria-label="Filtrar log">
+          <button class="btn" id="log-clear">Limpiar</button>
+        </div>
+      </div>
+      <div class="log" id="log" role="log" aria-live="off"></div>
+      <p class="empty" id="log-empty">
+        Para ver un deadlock continuo, usar <code>npm install && npm start</code>
+        (ver <code>web/README.md</code>).
+      </p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>SO. G40.</span>
+  </footer>
+</body>
+</html>

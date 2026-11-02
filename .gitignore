@@ -6,3 +6,4 @@
 *.pdf
 *.img
 native_mnt
+node_modules/

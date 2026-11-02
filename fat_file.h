@@ -321,4 +321,10 @@ ssize_t fat_file_pwrite_existing_clusters(fat_file file, const void *buf,
  * @param parent Parent directory of the file
  */
 void fat_file_unlink(fat_file file, fat_file parent);
+
+// evitar el pequeño memory leak de la opción (b) al recargar los hijos
+fat_file init_file_from_dentry(fat_dir_entry dentry, fat_file parent);
+
 #endif /* _FAT_FILE_H */
+
+

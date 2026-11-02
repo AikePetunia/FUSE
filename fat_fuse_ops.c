@@ -27,6 +27,11 @@
 static uint32_t current_event_id = 0;
 
 static void audit_log_write(audit_event_t *evento);
+static void audit_log_write(audit_event_t *evento);
+static int audit_restore(const char *target_path);
+static int audit_check_collisions(fat_volume vol, int unlink_idx,
+                                  int total_events, const uint32_t *clusters,
+                                  int cluster_count);
 
 /* Loads directory children from the volume into in-memory tree.
  * Calls function fat_file_read_children which returns
@@ -719,33 +724,25 @@ void create_events_bin(fat_table table,  fat_tree_node audit_node, fat_tree tree
  * https://media.licdn.com/dms/image/v2/D4D22AQEe138ujbwcHA/feedshare-shrink_800/B4DZ_Imu_FKMAg-/0/1785777025283?e=2147483647&v=beta&t=MLIKDK1QrQME7S4Fq0C_M15mfDqtz5MaqdNfrZxGcE8
  * 
  * iotcl() es bastante poderoso, pues es un puente de comunicacion entre el espacio de usuario y el espacio de kernel, 
- * permitienod a aplplicaciones controla el hardware a treves de los drivers de linux.
+ * permitienod a aplicaciones controla el hardware a treves de los drivers de linux.
  */
 int fat_fuse_ioctl(const char *path, int cmd, void *arg,
                    struct fuse_file_info *fi, unsigned int flags, void *data) {
-    
     (void)path;
     (void)arg;
     (void)fi;
     (void)flags;
 
     if (cmd == FAT_IOCTL_RESTORE) {
+        if (data == NULL) {
+            return -EINVAL;
+        }
         char *target_path = (char *)data;
         DEBUG("ioctl: Peticion para restaurar recibida. Path: %s", target_path);
-        
-        // TODO: Lógica de recuperación (Parte 5)
-        /* common macros
-        _IO(type, nr) // simple command. No ada
 
-        _IOR(type, nr, data_type) // Read data from the device
-
-        _IOW(type, nr, data_type) // write data to device
-
-        _IOWR(type, nr, data_type) // read & write data
-        */
-        return 0; // Retorna 0 indicando éxito
+        return audit_restore(target_path);
     }
-    
+
     return -ENOTTY;
 }
 
@@ -753,17 +750,16 @@ void audit_log_write(audit_event_t *evento) {
     // 1. Obtener el volumen montado actualmente
     fat_volume vol = get_fat_volume();
 
-    // 2. Buscar el archivo events.bin y su directorio padre en el árbol
+    // 2. obtengo events.bin con su directorio
     fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
     fat_file parent_file = fat_tree_search(vol->file_tree, "/.audit");
 
-    // Verificación de seguridad por si alguien borró la carpeta
     if (log_file == NULL || parent_file == NULL) {
         DEBUG("Error: No se encontró events.bin o la carpeta /.audit");
         return;
     }
 
-    // 3. Calcular el offset para hacer un "append" (adjuntar al final)
+    // 3. Calculo de offset para hacer un "append" (adjuntar al final)
     // El offset es literalmente el tamaño actual del archivo. Si pesa 1024 bytes, 
     // queremos empezar a escribir a partir del byte 1024.
     off_t offset = log_file->dentry->file_size;
@@ -779,4 +775,242 @@ void audit_log_write(audit_event_t *evento) {
     if (bytes_escritos != sizeof(audit_event_t)) {
         DEBUG("Error: No se pudo escribir el evento completo. Se escribieron %zd bytes", bytes_escritos);
     }
+}
+
+/*
+ * Etapa 1: Buscar el último evento de un path recorriendo events.bin de atras para adelante.
+ * Devuelve el índice del evento (>= 0) si el último evento de ese path
+ * es OP_UNLINK, o un error negativo (-ENOENT, -EIO) en caso contrario.
+ */
+static int audit_find_last_unlink(fat_volume vol, const char *target_path,
+                                  audit_event_t *out_event, int *out_total_events) {
+
+    // obtengo events.bin con su directorio.
+    // todo: estas lineas estan muy repetidas, no se si valga la pena modularizalo a esto + verificacion
+    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
+    fat_file audit_dir = fat_tree_search(vol->file_tree, "/.audit");
+    if (log_file == NULL || audit_dir == NULL) {
+        return -ENOENT;
+    }
+
+    int total_events = log_file->dentry->file_size / sizeof(audit_event_t);
+    if (out_total_events != NULL) {
+        *out_total_events = total_events;
+    }
+
+    for (int i = total_events - 1; i >= 0; i--) {
+        audit_event_t ev;
+        ssize_t r = fat_file_pread(log_file, &ev, sizeof(audit_event_t),
+                                   i * sizeof(audit_event_t), audit_dir);
+        if (r != sizeof(audit_event_t)) {
+            return -EIO;
+        }
+
+        if (strcmp(ev.data.filepath, target_path) == 0) {
+            // Encontramos el último evento sobre este path
+            if (ev.data.operation_type != OP_UNLINK) {
+                // El último evento sobre el path no fue un borrado de archivo
+                return -ENOENT;
+            }
+            *out_event = ev;
+            return i;
+        }
+    }
+
+    return -ENOENT;
+}
+
+/*
+ * Función principal que ejecuta las Etapas 1 a 5
+ */
+static int audit_restore(const char *target_path) {
+    fat_volume vol = get_fat_volume();
+
+    // los directorios intermedios existentes estan cargados en el arbol
+    fat_fuse_load_path(target_path);
+
+    // --- ETAPA 2: ¿Ya existe el archivo en el path original? ---
+    if (fat_tree_node_search(vol->file_tree, target_path) != NULL) {
+        DEBUG("Fallo en restore: %s ya existe", target_path);
+        return -EEXIST;
+    }
+
+    // --- ETAPA 1: Buscar el último evento de ese path en events.bin ---
+    audit_event_t unlink_ev;
+    int total_events = 0;
+    int unlink_idx = audit_find_last_unlink(vol, target_path, &unlink_ev, &total_events);
+    if (unlink_idx < 0) {
+        DEBUG("Fallo en restore: no se encontró evento UNLINK para %s", target_path);
+        return -ENOENT;
+    }
+    DEBUG("Restore: encontrado UNLINK en índice %d (event_id=%lu)",
+          unlink_idx, unlink_ev.data.event_id);
+
+    // --- ETAPA 2: Verificar el directorio padre ---
+    char *path_copy1 = strdup(target_path);
+    char *parent_path = dirname(path_copy1);
+    char *path_copy2 = strdup(target_path);
+    char *base_name = basename(path_copy2);
+
+    fat_tree_node parent_node = fat_tree_node_search(vol->file_tree, parent_path);
+    fat_file parent_dir = (parent_node != NULL) ? fat_tree_get_file(parent_node) : NULL;
+
+    int restored_in_root = 0;
+    char final_path[256];
+
+    // ¿El padre existe, es directorio y su start_cluster coincide con parent_dir_cluster?
+    if (parent_dir == NULL || !fat_file_is_directory(parent_dir) ||
+        parent_dir->start_cluster != unlink_ev.data.unlink_info.parent_dir_cluster) {
+        
+        // si el directorio padre fue borrado, el destino del archivo recuperado es en `/`
+        restored_in_root = 1;
+        snprintf(final_path, sizeof(final_path), "/%s", base_name);
+
+        // Volver a chequear que no exista `/nombre`
+        if (fat_tree_node_search(vol->file_tree, final_path) != NULL) {
+            free(path_copy1);
+            free(path_copy2);
+            return -EEXIST;
+        }
+        parent_node = fat_tree_node_search(vol->file_tree, "/");
+        parent_dir = fat_tree_get_file(parent_node);
+    } else {
+        strncpy(final_path, target_path, sizeof(final_path) - 1);
+        final_path[sizeof(final_path) - 1] = '\0';
+    }
+
+    free(path_copy1);
+    free(path_copy2);
+
+    // Copiar clusters a un arreglo local alineado para evitar -Werror=address-of-packed-member
+    uint32_t c[MAX_WRITE_CLUSTERS];
+    memcpy(c, unlink_ev.data.unlink_info.clusters, sizeof(c));
+
+    // hay cadena de clusters completa?
+    uint32_t file_size = unlink_ev.data.unlink_info.file_size;
+    size_t needed_clusters = fat_table_get_clusters_for_size(vol->table, file_size);
+
+    int saved_clusters = 0;
+    while (saved_clusters < MAX_WRITE_CLUSTERS && c[saved_clusters] != 0) {
+        saved_clusters++;
+    }
+
+    // El FS todo archivo tiene al menos 1 cluster asignado al crearse.
+    // Si necesita N clusters y guardamos menos (ej. archivo > 16KB), nos negamos.
+    if (saved_clusters == 0 || (file_size > 0 && (size_t)saved_clusters < needed_clusters)) {
+        DEBUG("Fallo en restore: cadena incompleta (guardados=%d, necesarios=%zu)",
+              saved_clusters, needed_clusters);
+        return -EFBIG;
+    }
+
+    // --- ETAPA 3 : colisiones ---
+    int coll_err = audit_check_collisions(vol, unlink_idx, total_events,
+                                          c, saved_clusters);
+    if (coll_err < 0) {
+        return coll_err;
+    }
+
+    // --- ETAPA 4: Reconstrucción ---
+    // 1. FAT: Encadenamos los clusters
+    for (int i = 0; i < saved_clusters - 1; i++) {
+        fat_table_set_next_cluster(vol->table, c[i], c[i + 1]);
+    }
+    fat_table_set_next_cluster(vol->table, c[saved_clusters - 1],
+                               FAT_CLUSTER_END_OF_CHAIN_MAX);
+
+    // 2. Dentry y fat_file: armar dentry con el primer cluster original y su file_size
+    char *dentry_path = strdup(final_path);
+    fat_dir_entry new_dentry = fat_file_init_direntry(false, dentry_path, c[0]);
+    free(dentry_path);
+    if (new_dentry == NULL) {
+        return -ENOMEM;
+    }
+    new_dentry->file_size = file_size;
+
+    // Si los hijos del directorio padre aún no se habían leído, cargarlos primero
+    // para que parent_dir->dir.nentries tenga el valor real del disco
+    if (parent_dir->children_read != 1) {
+        fat_fuse_load_directory_children(vol, parent_node);
+    }
+
+    // Armar el fat_file (toma posesión de new_dentry y guarda pos_in_parent = nentries)
+    fat_file restored_file = init_file_from_dentry(new_dentry, parent_dir);
+    if (restored_file == NULL) {
+        free(new_dentry);
+        return -ENOMEM;
+    }
+
+    // Escribir la dentry en el disco (usa restored_file->pos_in_parent y hace nentries++)
+    fat_file_add_child_direntry(parent_dir, new_dentry, restored_file->pos_in_parent);
+
+    vol->file_tree = fat_tree_insert(vol->file_tree, parent_node, restored_file);
+
+    // --- ETAPA 5: éxito ---
+    DEBUG("Restore exitoso: '%s' restaurado en '%s' (ret=%d)",
+          target_path, final_path, restored_in_root);
+    return restored_in_root; // 0 = restaurado en su lugar, 1 = restaurado en "/"
+}
+
+
+// HELPERS & Modularizacion
+
+// Verifica si un cluster pertenece a nuestra cadena a restaurar 
+static bool cluster_in_array(uint32_t cluster, const uint32_t *arr, int count) {
+    if (cluster == 0) return false;
+    for (int i = 0; i < count; i++) {
+        if (arr[i] == cluster) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Etapa 3: Detectar colisiones (en el log posterior y en la tabla FAT actual)
+ * Devuelve 0 si todos los clusters están intactos y libres, o -EAGAIN / -EBUSY si hay colisión.
+ */
+static int audit_check_collisions(fat_volume vol, int unlink_idx, int total_events,
+                                  const uint32_t *clusters, int cluster_count) {
+    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
+    fat_file audit_dir = fat_tree_search(vol->file_tree, "/.audit");
+
+    // 1. Chequeo por Log: recorrer eventos posteriores al UNLINK (desde unlink_idx + 1)
+    for (int i = unlink_idx + 1; i < total_events; i++) {
+        audit_event_t ev;
+        ssize_t r = fat_file_pread(log_file, &ev, sizeof(audit_event_t),
+                                   i * sizeof(audit_event_t), audit_dir);
+        if (r != sizeof(audit_event_t)) {
+            return -EIO;
+        }
+
+        if (ev.data.operation_type == OP_WRITE) {
+            for (int j = 0; j < MAX_WRITE_CLUSTERS; j++) {
+                uint32_t c = ev.data.write_info.clusters[j];
+                if (c == 0) break;
+                if (cluster_in_array(c, clusters, cluster_count)) {
+                    DEBUG("Restore colisión en log: OP_WRITE (id=%lu) usó cluster %u",
+                          ev.data.event_id, c);
+                    return -EBUSY;
+                }
+            }
+        } else if (ev.data.operation_type == OP_MKDIR) {
+            uint32_t c = ev.data.unlink_info.clusters[0];
+            if (cluster_in_array(c, clusters, cluster_count)) {
+                DEBUG("Restore colisión en log: OP_MKDIR (id=%lu) usó cluster %u",
+                      ev.data.event_id, c);
+                return -EBUSY;
+            }
+        }
+    }
+
+    // 2. Chequeo en la FAT actual (cubre touch/mknod u operaciones no logueadas)
+    for (int i = 0; i < cluster_count; i++) {
+        if (fat_table_is_cluster_used(vol->table, clusters[i])) {
+            DEBUG("Restore colisión en FAT: el cluster %u está actualmente en uso",
+                  clusters[i]);
+            return -EBUSY;
+        }
+    }
+
+    return 0;
 }

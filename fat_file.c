@@ -141,7 +141,7 @@ static fat_dir_entry init_direntry_from_buff(fat_dir_entry buff) {
 
 /* Creates a fat_file from the information contained in @dentry.
  * @parent can't be None, since root directory does not have a dentry.*/
-static fat_file init_file_from_dentry(fat_dir_entry dentry, fat_file parent) {
+fat_file init_file_from_dentry(fat_dir_entry dentry, fat_file parent) {
     fat_file new_file = NULL;
     bool is_dir = (dentry->attribs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 
@@ -229,6 +229,15 @@ fat_file fat_file_init(fat_table table, bool is_dir, char *filepath) {
         fat_file_destroy(new_file);
         return NULL;
     }
+
+    // si el directorio es nuevo, el inicio de su cluster se marca con '\0' (DENTRY_END_OF_DIR)
+    // para que no interprete datos viejos de un archivo borrado como entradas validas
+    if (is_dir) {
+        char buf = '\0';
+        off_t cluster_offset = fat_table_cluster_offset(table, start_cluster);
+        full_pwrite(table->fd, &buf, 1, cluster_offset);
+    }
+
     return new_file;
 }
 
@@ -677,21 +686,11 @@ ssize_t fat_file_pwrite_existing_clusters(fat_file file, const void *buf,
 /* ####################### */
 void fat_file_unlink(fat_file file, fat_file parent) {
     u32 new_start_cluster = 0, next_cluster = 0;
-    off_t cluster_offset = 0;
     int error;
     new_start_cluster = file->start_cluster;
 
-    // Mark following clusters as not used
+    // Mark following clusters as not used (borrado puramente lógico en la FAT)
     while (!fat_table_cluster_is_EOC(new_start_cluster)) {
-        // Mark begining of this cluster as '\0' to avoid trash when creating
-        // new directories
-        // TODO this does not work!
-        char buf = '\0';
-        cluster_offset =
-            fat_table_cluster_offset(file->table, new_start_cluster) +
-            fat_table_mask_offset(0, file->table);
-        full_pwrite(file->table->fd, &buf, 1, cluster_offset);
-        // If there was an error, we continue with the function.
         next_cluster =
             fat_table_read_cluster_value(file->table, new_start_cluster);
         error = fat_table_set_next_cluster(file->table, new_start_cluster,

@@ -7,6 +7,8 @@ Informe breve sobre las desiciones del laboratorio.
 
 ### Parte 1:
 
+#### 1. Decisiones de Arquitectura y Modularización del Código.
+
 -¿Dónde van a poner el código relacionado con logging? (¿nuevo archivo audit.c? ¿dentro de fat_fuse_ops.c?)
 > El código relacionado con el logging decidimos ponerlo dentro de `fat_fuse_ops.c` por una cuestión simple: si las operaciones de FUSE ya se encuentran ahí ¿por que acomplejar la lectura de archivos?. La llamada a la funcion  `audit_init()` se hace en `fat_fuse_init` despues de cargar los hijos de `/`, pues deben estar cargados para saber si .audit existe.
 
@@ -43,6 +45,8 @@ Arreglo: create_audit_dir devuelve el nodo, y el llamador lo asigna (audit_node 
 
 ### parte 4:
 
+#### 1. Decisiones de Arquitectura y Modularización del Código.
+
 ¿Solo necesitan el primer cluster o la cadena completa? ¿Por qué? ¿Necesitan guardar la dentry completa? ¿Para qué?  Usamos cadena completa, porque los archivos pueden estar fragmentados, y con el ejemplo de b.txt = [8, 9, 11].
 El dentry tiene nombre, primer cluster, tamaño y si es un archivo/directorio (UNLINK/RMDIR), la fecha de creacion y modificaciones no son necesarias para recuperar un archivo/directorio. El archivo restaurado apareceria con la fecha de restauracion.
 
@@ -54,21 +58,130 @@ Un archivo continuo y uno fragmentado se guardan de la misma forma, y restore lo
 
 Nos decidimos en la "Opción 2: loguear parcialmente". En el código, tenemos un while que corta cuando se detectan más de 32 clusters, dejando la cadena queda incompleta, además no tenemos una forma de saber el resto mirando solamente el evento, con la excepcion de ver file_size (que menciona cuantos clusters deberia de tener), y si la lista de clusters tiene menos de lo que dice file_size, es por que está truncada.
 
+### parte 5:
+
+#### 1. Decisiones de Arquitectura y Modularización del Código.
+
+Para implementar la recuperación de archivos borrados sin alterar innecesariamente el esqueleto provisto por la cátedra, se modularizó la lógica de la siguiente manera:
+
+fat_fuse_ops.c: Se siguio utilizando la misma logica de antes con fat_fuse_ops.c, si las operaciones de FUSE ya se encuentran ahí ¿por que acomplejar la lectura de archivos?. Centralizamos la logica del comando restore en llamadas del ioctl por lo especial que es ioctl (es una syscall que permite las aplicaciones del espacio de usuario enviar device-specific commands hacia los drivers del kernel)
+
+Respecto a las responsabilidades, las tareas de bajo nivel (como el recorrido del archivo binario (`.audit.bin`)) estan de forma independiente de las llamadas estándar de FUSE, desacoplando la auditoría forense del ciclo normal de lectura y escritura del sistema de archivos.
+
+Tocamos algo del codigo base por que cuando se recuperaba un .txt por ejemplo, se agregaba un '\0'. Pasamos de fat_file_unlink a fat_file_init (solo para directorios), porque si no, ningún archivo volvía "intacto"
+
+Solo se recuperan archivos. (Con su correspondiente notificacion al usuario sobre los directorios)
+
+Limitaciones:
+- El log puede pisar archivos borrados events.bin crece y toma clusters libres sin generar eventos.
+- touch no se loguea (no hay OP_MKNOD).
+- Las fechas original se pierden (ver punto 4)
+- Si el archivo ocupa más de 32 clusters no se recupera.
+
+`restore.c` devuelve 0, 1, -EEXIST, -ENOENT, -EFBIG, -EBUSY.
+#### 2. ¿Por qué ioctl? (Opcion 1)
+
+Para invocar el `restore` del file system desde un programa de usuario, descartamos la opcion 2 (Interceptando escrituras a un archivo especial) pues era menos robusto, y más dificil de implemenetar a comparacion de la opcion 1 (ioctl).
+
+> FUSE ofrece la callback ioctl(), para poder definir comandos personalizados orientados a dispositivos o volúmenes montados. Dado que FUSE rechaza ejecutar ioctl directamente sobre directorios (retornando errores de tipo ENOTTY), la herramienta de usuario restore.c se diseñó para abrir el archivo binario interno de logs (/.audit/events.bin) ubicado dentro del punto de montaje y emitir el comando FAT_IOCTL_RESTORE definido mediante el macro _IOW('f', 1,char[256]).
+
+#### 3. Algoritmo de Restauración y Detección de Colisiones
+
+Diseñamos un pipeline de 5 etapas para asegurar la consistencia forense en audit_restore():
+
+>Búsqueda del evento (OP_UNLINK): 
+Se recorre events.bin de atrás hacia adelante en bloques fijos de 512 bytes para localizar la última traza de eliminación del archivo consultado. Si no existe o su último evento no fue un borrado, se rechaza de inmediato con -ENOENT.
+
+> Validación de precondiciones:
+Existencia previa: Se comprueba que el archivo no exista actualmente en el árbol de directorios en memoria (-EEXIST).
+Integridad de la cadena: Se contrasta el tamaño del archivo (file_size) con la cantidad de clusters válidos almacenados en el evento de borrado (MAX_WRITE_CLUSTERS = 32), nos negamos la recuperación si la cadena está truncada (-EFBIG), pues un archivo sin una pizca de informacion es algo corrupto (para nosotros).
+
+> Detección de Colisiones (Núcleo de seguridad):
+Colisión por Log: Se barren todos los eventos posteriores al UNLINK registrado. Si algún OP_WRITE o OP_MKDIR posterior utilizó al menos uno de los clusters pertenecientes a la cadena del archivo borrado, se considera que la información fue sobrescrita y se aborta con -EBUSY.
+
+Colisión en la FAT actual: Se consulta directamente el estado físico actual de la tabla FAT mediante fat_table_is_cluster_used() para cada cluster de la cadena, protegiendo al sistema frente a modificaciones ocurridas por operaciones no logueadas (como un touch o mknod).
 
 
-Tests propios de logging:
+> Reconstrucción física y en memoria:
+
+Se restablecen los enlaces en la tabla FAT llamando secuencialmente a fat_table_set_next_cluster() y cerrando con el marcador de fin de cadena (FAT_CLUSTER_END_OF_CHAIN_MAX).
+
+Se inicializa una nueva entrada de directorio (dentry) apuntando al primer cluster original (c[0]), reasignando su tamaño y escribiéndola físicamente en el cluster del directorio padre.
+
+Se inserta el nodo reconstruido en el árbol de búsqueda en memoria (fat_tree_insert), logrando que el archivo vuelva a ser visible de forma inmediata en comandos como ls o cat sin requerir un nuevo montaje.
+
+#### 4. Casos Borde
+
+Para los casos bordes, tuvimos en mente que "el usuario no es predecible, pero no somos quien para adivinar su proximo paso", por eso no intentamos adivinar que quiso hacer: cada caso que no podemos resolver termina en un error especificio, en vez de un fallo den silencio.
+
+> ¿Qué sucede si el directorio padre ya no existe? 
+El algoritmo evalúa el cluster del directorio contenedor (parent_dir_cluster). Si este fue eliminado o reutilizado por otra estructura, el archivo no se pierde: se reubica de manera segura en la raíz (/) y el sistema retorna un código de advertencia (1) para notificar al usuario.
+
+> ¿Qué pasa si el archivo nunca fue borrado o no figura en los registros?
+En la busqueda no encontrará el evento OP_UNLINK asociado, por lo que el comando finaliza de manera controlada devolviendo un error -ENOENT.
+
+> Crecimiento y persistencia de los logs
+El directorio /.audit y su archivo events.bin persisten porque cada evento se escribe en la imagen en el momento (con fat_file_pwrite), y porque audit_init carga lo que ya existe al montar. Al desmontar no pasa nada especial.
+
+> ¿Qué pasa si ya hay otro archivo con el mismo nombre?
+Si al restaurar en / ya existe /nombre, también devolvemos -EEXIST
+Si un archivo se borró varias veces, se restaura el borrado más reciente
+
+### estrella parte 5 (Visualizador web):
+
+Esto no es final. Estoy solamente "planteando" la arquitectura:
+
+Usamos ia para hacer un diseño web (el mismo diseño ), pero el funcionamiento es bastante sencillo.
+Utilizamos express para el pequeño backend, nodejs para la interaccion con C y, una web estatica (html + css) que sería el front, siendo la logica:
+
+>Para obtener la info del .bin:
+Tenemos una funcion en C que formatea el .bin a json para que en js sea mucho más facil de leer y parsear, para mostrarlo fácilmente en la web.
+Luego, el log que deja el empezar a usar imagenes, simplementes se captura el output de la terminal, se parsea y tambien se muestra en web, pasandose la info como json o un txt (tengo q ver)
+
+Para poder llamar funciones de WEB a C:
+En nodejs hay una libreria que deja invocar terminales, dejando pasar input y pudiendo formatear el output, guardandolo o pasandolo entre archivos. 
+Cuando se clickea "restore" se llama una funcion en el SO, que es simplemente una terminal ejecuta el programa `./restore ./file.txt`. Es con execFile.
+
+Ejecucion y dependencias:
+
+```bash 
+make
+cd web && npm install && IMAGE=disk.img npm start 
+```
+### ! importante:
+El `&& image=disk-img npm start` es para que en la web salga el log. si no, no puede leer el out de la ejecucion y parsearlo para mostrarlo en la web
+
+TEMPORAL
 ```bash
-# terminal 1:
-cp resources/fatfs.img disk.img            # imagen limpia
-./fat-fuse -f disk.img mnt                 # montar audit_init crea .audit/events.bin
+git add .
+git clang-format                        
+git diff                               
+git add -u                              
+git commit                             
+```
 
-# terminal 2:
-echo hola > mnt/a.txt                      # genera eventos WRITE
-rm mnt/a.txt                               # genera un UNLINK
-mkdir mnt/dir                              # MKDIR
-rmdir mnt/dir                              # RMDIR
+> Tests del restore
 
-# terminal 3:
-./tools/audit_reader -v mnt/.audit/events.bin     # leerlo mientras está montado
+```bash
+# terminal 1: imagen limpia y montaje
+cp resources/fatfs.img disk.img
+./fat-fuse -f disk.img mnt
 
+# ===== Test 1: restore exitoso (datos intactos) =====
+yes C | head -c 3000 > mnt/c.txt        # archivo de 3 clusters
+md5sum mnt/c.txt                        # anotar el hash
+rm mnt/c.txt
+./restore mnt /c.txt
+# esperado: "Restaurado exitosamente en su ubicación original: /c.txt"
+md5sum mnt/c.txt
+# esperado: mismo hash que antes del rm
+
+# ===== Test 2: restore con conflicto =====
+echo hola > mnt/b.txt
+rm mnt/b.txt
+mkdir mnt/dir                           
+./restore mnt /b.txt
+# esperado: "Error al restaurar '/b.txt': Device or resource busy"
+./tools/audit_reader -v mnt/.audit/events.bin
+# esperado: UNLINK de /b.txt y el MKDIR de /dir comparten un cluster
 ```

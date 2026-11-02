@@ -1,0 +1,13 @@
+{
+  "name": "fat-audit-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Visualizador local de /.audit/events.bin (punto estrella)",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "express": "4.21.2"
+  }
+}

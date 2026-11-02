@@ -103,6 +103,94 @@ static void print_operation_details(audit_event_t* event) {
     printf("\n");
 }
 
+// ===== Parser de .bin a .json para usarse en web ===== 
+
+/* Imprime un string C como string JSON, escapando lo necesario.
+ * @max: tamaño del buffer (el string puede no terminar en '\0') */
+static void print_json_string(const char* s, size_t max) {
+    putchar('"');
+    for (size_t i = 0; i < max && s[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"':  fputs("\\\"", stdout); break;
+            case '\\': fputs("\\\\", stdout); break;
+            case '\n': fputs("\\n", stdout); break;
+            case '\r': fputs("\\r", stdout); break;
+            case '\t': fputs("\\t", stdout); break;
+            default:
+                if (c < 0x20) printf("\\u%04x", c);
+                else putchar(c);
+        }
+    }
+    putchar('"');
+}
+
+/* Imprime "nombre":[c1,c2,...] cortando en el primer 0 */
+static void print_json_clusters(const char* name, const uint32_t* clusters) {
+    printf("\"%s\":[", name);
+    for (uint32_t i = 0; i < MAX_WRITE_CLUSTERS; i++) {
+        if (clusters[i] == 0) break;
+        if (i > 0) putchar(',');
+        printf("%u", clusters[i]);
+    }
+    putchar(']');
+}
+
+static void print_event_json(audit_event_t* event) {
+    uint32_t clusters[MAX_WRITE_CLUSTERS];
+
+    printf("{\"id\":%lu,\"timestamp\":%lu,\"op\":\"%s\",\"user\":",
+           (unsigned long)event->data.event_id,
+           (unsigned long)event->data.timestamp,
+           operation_name(event->data.operation_type));
+    print_json_string(event->data.username, sizeof(event->data.username));
+    fputs(",\"path\":", stdout);
+    print_json_string(event->data.filepath, sizeof(event->data.filepath));
+
+    if (event->data.operation_type == OP_WRITE) {
+        memcpy(clusters, event->data.write_info.clusters, sizeof(clusters));
+        printf(",\"offset\":%lu,\"size\":%lu,",
+               (unsigned long)event->data.write_info.offset,
+               (unsigned long)event->data.write_info.size);
+    } else {
+        memcpy(clusters, event->data.unlink_info.clusters, sizeof(clusters));
+        printf(",\"fileSize\":%u,\"parent\":%u,",
+               event->data.unlink_info.file_size,
+               event->data.unlink_info.parent_dir_cluster);
+    }
+    print_json_clusters("clusters", clusters);
+    putchar('}');
+}
+
+/* Lee events.bin y lo hace JSON */
+static int read_events_json(const char* filepath) {
+    audit_event_t event;
+    ssize_t bytes_read;
+    int first = 1;
+
+    int fd = open(filepath, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "Error: No se puede abrir el archivo '%s': %s\n", filepath, strerror(errno));
+        return 1;
+    }
+
+    putchar('[');
+    while ((bytes_read = read(fd, &event, sizeof(audit_event_t))) == sizeof(audit_event_t)) {
+        if (event.data.timestamp == 0 && event.data.operation_type == 0 && event.data.event_id == 0) continue;
+        if (!first) putchar(',');
+        print_event_json(&event);
+        first = 0;
+    }
+    puts("]");
+
+    close(fd);
+    if (bytes_read < 0) {
+        fprintf(stderr, "Error al leer archivo .bin: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
 /* Read and display all events from a file */
 static int read_events(const char* filepath, int verbose) {
     int fd;
@@ -151,6 +239,7 @@ static void print_usage(const char* prog_name) {
     printf("Read and display FAT32 audit logs.\n\n");
     printf("Options:\n");
     printf("  -v, --verbose    Show detailed operation data\n");
+    printf("  -j, --json       Print events as a JSON array\n");
     printf("  -h, --help       Show this help message\n\n");
     printf("Examples:\n");
     printf("  %s /mnt/fuse/.audit/events.bin\n", prog_name);
@@ -159,12 +248,15 @@ static void print_usage(const char* prog_name) {
 
 int main(int argc, char* argv[]) {
     int verbose = 0;
+    int json = 0;
     const char* filepath = NULL;
 
     /* Parse arguments */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
             verbose = 1;
+        } else if (strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--json") == 0) {
+            json = 1;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -183,5 +275,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    if (json) {
+        return read_events_json(filepath);
+    }
     return read_events(filepath, verbose);
 }
