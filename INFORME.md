@@ -43,6 +43,43 @@ el por que solo fallaba en el primero era por que en el segundo montaje no se cr
 
 Arreglo: create_audit_dir devuelve el nodo, y el llamador lo asigna (audit_node = create_audit_dir(params)).
 
+### Parte 2 y Parte 3: Estructura de Logs, Registro y Verificación
+
+#### 1. Estructura de Datos y Justificación del Tamaño
+
+- ¿Qué información guardan para cada tipo de operación y por qué?
+> Para garantizar la alineación exacta a 1 cluster (512 bytes) y simplificar la lectura/escritura de eventos, definimos la estructura packed `audit_event_t` usando una `union` interna que separa los datos según el tipo de operación (`OP_WRITE`, `OP_UNLINK`, `OP_MKDIR`, `OP_RMDIR`):
+> * **Campos generales:**
+>   - `event_id`: ID secuencial único para mantener el orden cronológico.
+>   - `timestamp`: Unix timestamp del momento de la operación.
+>   - `operation_type`: Enum que indica la acción (OP_WRITE, OP_UNLINK, OP_MKDIR, OP_RMDIR).
+>   - `username`: Usuario que ejecutó la operación (resuelto vía fuse_get_context()).
+>   - `filepath`: Ruta absoluta del archivo o directorio afectado.
+> * **Estructura `write_info` (para `OP_UNLINK` y `OP_RMDIR`):**
+>   - `offset`: Desplazamiento desde el inicio del archivo donde se realizó la escritura.
+>   - `size`: Cantidad de bytes escritos.
+>   - `clusters[MAX_WRITE_CLUSTERS]`: Lista de clusters modificados/asignados en la escritura (usada para la posterior detección de colisiones de datos).
+> * **Estructura `unlink_info` (para `OP_UNLINK` y `OP_RMDIR`):**
+>   - `first_cluster`: El cluster inicial (primer cluster de la cadena del archivo/directorio borrado), fundamental para apuntar el inicio de los datos al reconstruir la entrada `dentry`.
+>   - `file_size`: El tamaño en bytes del archivo original, necesario para restaurar el campo de tamaño en la `dentry`.
+>   - `parent_dir_cluster`: El cluster del directorio padre donde residía el archivo/directorio, lo que permite reinsertar la entrada en su ubicación original (o detectar si el padre fue eliminado).
+>   - `clusters[MAX_WRITE_CLUSTERS]`: La cadena completa de clusters asignados (hasta 32 clusters) al momento del borrado para verificar si fueron sobrescritos.
+
+- ¿Por qué el tamaño es exactamente de 512 bytes?
+> Usamos un padding explícito (`_padding[512]`) verificado con `static_assert(sizeof(audit_event_t) == 512)` para garantizar que cada evento ocupe exactamente **512 bytes**.
+> Esto coincide de forma exacta con el tamaño de 1 cluster en nuestra imagen FAT32 de prueba. Al tener un tamaño fijo alineado:
+> 1. Simplifica enormemente la lectura y el cálculo de offsets directos en el binario (`índice * 512`).
+> 2. Evita fragmentación y garantiza escrituras limpias en el archivo de logs.
+
+#### 2. Manejo de IDs Secuenciales y Registro de Escritura
+
+- ¿Cómo manejan el ID secuencial de eventos?
+> En `fat_fuse_init()` al montar la imagen, leemos el tamaño del archivo `/.audit/events.bin`. El ID inicial se calcula como `file_size / sizeof(audit_event_t)`. A partir de allí, en cada nueva operación registrada se incrementa la variable global `current_event_id++`, asegurando la continuidad del ID entre montajes y desmontajes.
+
+- Interceptación en escrituras:
+> En `fat_fuse_write()`, una vez realizada la escritura física mediante `fat_file_pwrite()`, construimos la estructura `audit_event_t` cargando los metadatos de usuario, path, offset y tamaño. Luego recorremos la cadena de clusters afectada mediante `fat_table_read_cluster_value()` para llenar el arreglo `clusters[32]`. Finalmente, `audit_log_write()` añade (append) el evento al final de `events.bin`.
+
+
 ### parte 4:
 
 #### 1. Decisiones de Arquitectura y Modularización del Código.
