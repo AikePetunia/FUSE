@@ -746,16 +746,36 @@ int fat_fuse_ioctl(const char *path, int cmd, void *arg,
     return -ENOTTY;
 }
 
+/*
+ * Helper para obtener y validar los archivos del sistema de auditoría.
+ */
+static int get_audit_files(fat_volume vol, fat_file *out_log_file, fat_file *out_audit_dir) {
+    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
+    fat_file audit_dir = fat_tree_search(vol->file_tree, "/.audit");
+
+    if (log_file == NULL || audit_dir == NULL) {
+        DEBUG("Error: No se encontró events.bin o la carpeta /.audit");
+        return -ENOENT;
+    }
+
+    if (out_log_file != NULL) {
+        *out_log_file = log_file;
+    }
+    if (out_audit_dir != NULL) {
+        *out_audit_dir = audit_dir;
+    }
+    return 0;
+}
+
 void audit_log_write(audit_event_t *evento) {
     // 1. Obtener el volumen montado actualmente
     fat_volume vol = get_fat_volume();
 
     // 2. obtengo events.bin con su directorio
-    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
-    fat_file parent_file = fat_tree_search(vol->file_tree, "/.audit");
+    fat_file log_file;
+    fat_file parent_file;
 
-    if (log_file == NULL || parent_file == NULL) {
-        DEBUG("Error: No se encontró events.bin o la carpeta /.audit");
+    if (get_audit_files(vol, &log_file, &parent_file) < 0) {
         return;
     }
 
@@ -784,12 +804,9 @@ void audit_log_write(audit_event_t *evento) {
  */
 static int audit_find_last_unlink(fat_volume vol, const char *target_path,
                                   audit_event_t *out_event, int *out_total_events) {
-
-    // obtengo events.bin con su directorio.
-    // todo: estas lineas estan muy repetidas, no se si valga la pena modularizalo a esto + verificacion
-    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
-    fat_file audit_dir = fat_tree_search(vol->file_tree, "/.audit");
-    if (log_file == NULL || audit_dir == NULL) {
+    fat_file log_file, audit_dir;
+    
+    if (get_audit_files(vol, &log_file, &audit_dir) < 0) {
         return -ENOENT;
     }
 
@@ -971,8 +988,12 @@ static bool cluster_in_array(uint32_t cluster, const uint32_t *arr, int count) {
  */
 static int audit_check_collisions(fat_volume vol, int unlink_idx, int total_events,
                                   const uint32_t *clusters, int cluster_count) {
-    fat_file log_file = fat_tree_search(vol->file_tree, "/.audit/events.bin");
-    fat_file audit_dir = fat_tree_search(vol->file_tree, "/.audit");
+    fat_file log_file;
+    fat_file audit_dir;
+
+    if (get_audit_files(vol, &log_file, &audit_dir) < 0) {
+        return -ENOENT;
+    }
 
     // 1. Chequeo por Log: recorrer eventos posteriores al UNLINK (desde unlink_idx + 1)
     for (int i = unlink_idx + 1; i < total_events; i++) {
